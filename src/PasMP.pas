@@ -15317,8 +15317,11 @@ begin
   SpinCount:=0;
   // Few hot steal rounds only, then sleep on the wake-up event: idle workers otherwise hammer the
   // job queue cache lines with steal attempts at full speed, which also slows down the threads
-  // that are doing real work (job submitters wake sleeping workers via WakeUpAll anyway)
-  CountMaxSpinCount:=8;
+  // that are doing real work (job submitters wake sleeping workers via WakeUpAll anyway). Not too
+  // few either: with only 8 rounds the workers fell asleep in the short gaps between the parallel
+  // loops of a frame, and waking them again for every loop cost more than the spinning; 32 rounds
+  // measured fastest, with 128 and more the steal traffic wins again.
+  CountMaxSpinCount:=32;
   while not fSystemThread.Terminated do begin
    Job:=GetJob;
    if not assigned(Job) and (SpinCount>=CountMaxSpinCount) then begin
