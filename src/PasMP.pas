@@ -2214,10 +2214,8 @@ type TPasMPAvailableCPUCores=array of TPasMPInt32;
         Next:TPasMPThreadSafeStackEntry;
        );
        2:(
-        // for 32-bit Destinations: use one whole cache line (1x 64 bytes = 16x 32-bit pointers/integers) to avoid false sharing (1 cache line => 64 bytes on the most CPUs) and also to have some free place for meta data
-        // for 64-bit Destinations: use two whole cache lines (2x 64 bytes = 16x 64-bit pointers/integers) to avoid false sharing (1 cache line => 64 bytes on the most CPUs) and also to have some free place for meta data
-        // and so on . . .
-        FillUp:array[0..(PasMPCPUCacheLineSize*(SizeOf(TPasMPPtrUInt) div SizeOf(TPasMPUInt32)))-1] of TPasMPUInt8;
+        // Two cache lines hold the header and inline ParallelFor or sort data on both 32- and 64-bit targets.
+        FillUp:array[0..(2*PasMPCPUCacheLineSize)-1] of TPasMPUInt8;
        );
      end;
 
