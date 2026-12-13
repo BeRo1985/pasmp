@@ -17485,6 +17485,7 @@ begin
 
  // Each job owns its callback and limits in the inline payload. There is no recursive parent.
  First:=FirstIndex;
+ Jobs[0]:=nil;
  for Index:=0 to Parts-1 do begin
   Jobs[Index]:=Acquire(StaticRangeJob);
   Block:=PPasMPStaticRange(pointer(@Jobs[Index]^.Data));
