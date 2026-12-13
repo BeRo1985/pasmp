@@ -557,6 +557,7 @@ const PasMPAllocatorPoolBucketBits=12;
       PasMPJobWorkerThreadHashTableMask=PasMPJobWorkerThreadHashTableSize-1;
 
       PasMPDefaultDepth=16;
+      PasMPStaticRanges=true;
 
       PasMPJobThreadIndexBits=12; // 4096 worker threads should be enough for the first time
       PasMPJobThreadIndexSize=TPasMPUInt32(TPasMPUInt32(1) shl PasMPJobThreadIndexBits);
@@ -2311,6 +2312,7 @@ type TPasMPAvailableCPUCores=array of TPasMPInt32;
        fPasMPInstance:TPasMP;
        fNext:TPasMPJobWorkerThread;
        fThreadIndex:TPasMPInt32;
+       fAfterStaticRange:boolean;
        fCurrentJobPriority:TPasMPUInt32;
        fDepth:TPasMPUInt32;
        fAreaMask:TPasMPUInt32;
@@ -2510,6 +2512,9 @@ type TPasMPAvailableCPUCores=array of TPasMPInt32;
        procedure ParallelForStartJobReferenceProcedureFunction(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
 {$endif}
        procedure ParallelForJobFunctionProcess(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
+       procedure StaticRangeJob(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
+       procedure InvokeStaticRanges(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                    const Callback:TMethod;const MinimumItems:TPasMPInt32);
        procedure ParallelForJobFunction(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
        procedure ParallelForStartJobFunction(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
        procedure ParallelDirectIntroSortJobFunction(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
@@ -2561,6 +2566,11 @@ type TPasMPAvailableCPUCores=array of TPasMPInt32;
        procedure Invoke(const Jobs:array of PPasMPJob); overload;
        procedure Invoke(const JobTask:TPasMPJobTask); overload; {$ifdef CAN_INLINE}inline;{$endif}
        procedure Invoke(const JobTasks:array of TPasMPJobTask); overload;
+       // Synchronous, balanced ranges with one queue submission for the entire loop.
+       procedure ParallelForStatic(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                   const Callback:TPasMPParallelForProcedure;const MinimumItems:TPasMPInt32=1); overload;
+       procedure ParallelForStatic(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                   const Callback:TPasMPParallelForMethod;const MinimumItems:TPasMPInt32=1); overload;
 {$ifdef HAS_ANONYMOUS_METHODS}
        function ParallelFor(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;const ParallelForReferenceProcedure:TPasMPParallelForReferenceProcedure;const Granularity:TPasMPInt32=1;const Depth:TPasMPInt32=PasMPDefaultDepth;const ParentJob:PPasMPJob=nil;const Flags:TPasMPUInt32=0;const AreaMask:TPasMPUInt32=0;const AvoidAreaMask:TPasMPUInt32=0;const RecursiveSplit:Boolean=true;const AllowedAffinityMask:TPasMPAffinityMask=PasMPAffinityMaskAll;const AvoidAffinityMask:TPasMPAffinityMask=PasMPAffinityMaskNone):PPasMPJob; overload;
 {$endif}
@@ -15308,6 +15318,9 @@ end;
 procedure TPasMPJobWorkerThread.ThreadProc;
 var SpinCount,CountMaxSpinCount:TPasMPInt32;
     Job:PPasMPJob;
+    {$if defined(CPU386) or defined(CPUx86_64)}
+    Attempt,Delay:TPasMPInt32;
+    {$ifend}
 begin
  try
   ThreadInitialization;
@@ -15323,8 +15336,28 @@ begin
   while not fSystemThread.Terminated do begin
    Job:=GetJob;
    if not assigned(Job) and (SpinCount>=CountMaxSpinCount) then begin
-    Job:=fPasMPInstance.WaitForWakeUp(self);
+
+    // Consecutive static loops usually have a short serial gap. Pause between searches to keep
+    // idle workers off the queue cache lines. The ordinary sleep path rechecks work under its lock.
+    {$if defined(CPU386) or defined(CPUx86_64)}
+    if fAfterStaticRange and fPasMPInstance.fSleepingOnIdle then begin
+     for Attempt:=1 to 128 do begin
+      for Delay:=1 to 16 do begin
+       TPasMP.Relax;
+      end;
+      Job:=GetJob;
+      if assigned(Job) then begin
+       break;
+      end;
+     end;
+    end;
+    {$ifend}
+    fAfterStaticRange:=false;
+    if not assigned(Job) then begin
+     Job:=fPasMPInstance.WaitForWakeUp(self);
+    end;
     SpinCount:=0;
+
    end;
    if assigned(Job) then begin
     TPasMPInterlocked.Increment(fPasMPInstance.fWorkingJobWorkerThreads);
@@ -17392,6 +17425,95 @@ begin
  JobData^.RecursiveSplit:=RecursiveSplit;
 end;
 {$endif}
+
+type TPasMPStaticRange=record
+      Callback:TMethod;
+      Data:pointer;
+      FirstIndex:TPasMPNativeInt;
+      LastIndex:TPasMPNativeInt;
+     end;
+     PPasMPStaticRange=^TPasMPStaticRange;
+     TPasMPStaticJobs=array[0..127] of PPasMPJob;
+
+procedure TPasMP.StaticRangeJob(const Job:PPasMPJob;const ThreadIndex:TPasMPInt32);
+var Block:PPasMPStaticRange;
+begin
+
+ Block:=PPasMPStaticRange(pointer(@Job^.Data));
+ if assigned(Block^.Callback.Data) then begin
+  TPasMPParallelForMethod(Block^.Callback)(Job,ThreadIndex,Block^.Data,Block^.FirstIndex,Block^.LastIndex);
+ end else begin
+  TPasMPParallelForProcedure(Block^.Callback.Code)(Job,ThreadIndex,Block^.Data,Block^.FirstIndex,Block^.LastIndex);
+ end;
+
+ // This flag belongs to the executing thread. Only its idle loop consumes it.
+ fJobWorkerThreads[ThreadIndex].fAfterStaticRange:=true;
+
+end;
+
+procedure TPasMP.InvokeStaticRanges(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                    const Callback:TMethod;const MinimumItems:TPasMPInt32);
+var Jobs:TPasMPStaticJobs;
+    Block:PPasMPStaticRange;
+    Count,Parts,Size,Rest,First,Index:TPasMPNativeInt;
+begin
+
+ if LastIndex<FirstIndex then begin
+  exit;
+ end;
+
+ // One range per worker at most. The first ranges receive the remainder, one element each.
+ Count:=(LastIndex-FirstIndex)+1;
+ if Count<=0 then begin
+  raise ERangeError.Create('PasMP static range exceeds native integer size');
+ end;
+ Parts:=Count;
+ if MinimumItems>1 then begin
+  Parts:=Count div MinimumItems;
+ end;
+ if Parts<1 then begin
+  Parts:=1;
+ end;
+ if Parts>fCountJobWorkerThreads then begin
+  Parts:=fCountJobWorkerThreads;
+ end;
+ if Parts>length(Jobs) then begin
+  Parts:=length(Jobs);
+ end;
+ Size:=Count div Parts;
+ Rest:=Count mod Parts;
+
+ // Each job owns its callback and limits in the inline payload. There is no recursive parent.
+ First:=FirstIndex;
+ for Index:=0 to Parts-1 do begin
+  Jobs[Index]:=Acquire(StaticRangeJob);
+  Block:=PPasMPStaticRange(pointer(@Jobs[Index]^.Data));
+  Block^.Callback:=Callback;
+  Block^.Data:=Data;
+  Block^.FirstIndex:=First;
+  Block^.LastIndex:=First+(Size-1)+ord(Index<Rest);
+  if Index<(Parts-1) then begin
+   First:=Block^.LastIndex+1;
+  end;
+ end;
+ Invoke(slice(Jobs,Parts));
+
+end;
+
+procedure TPasMP.ParallelForStatic(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                   const Callback:TPasMPParallelForProcedure;const MinimumItems:TPasMPInt32);
+var Method:TMethod;
+begin
+ Method.Code:=Addr(Callback);
+ Method.Data:=nil;
+ InvokeStaticRanges(Data,FirstIndex,LastIndex,Method,MinimumItems);
+end;
+
+procedure TPasMP.ParallelForStatic(const Data:pointer;const FirstIndex,LastIndex:TPasMPNativeInt;
+                                   const Callback:TPasMPParallelForMethod;const MinimumItems:TPasMPInt32);
+begin
+ InvokeStaticRanges(Data,FirstIndex,LastIndex,TMethod(Callback),MinimumItems);
+end;
 
 type PPasMPParallelForStartJobData=^TPasMPParallelForStartJobData;
      TPasMPParallelForStartJobData=record
