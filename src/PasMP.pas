@@ -15341,7 +15341,7 @@ begin
     // idle workers off the queue cache lines. The ordinary sleep path rechecks work under its lock.
     {$if defined(CPU386) or defined(CPUx86_64)}
     if fAfterStaticRange and fPasMPInstance.fSleepingOnIdle then begin
-     for Attempt:=1 to 128 do begin
+     for Attempt:=1 to 8 do begin
       for Delay:=1 to 16 do begin
        TPasMP.Relax;
       end;
@@ -17462,7 +17462,8 @@ begin
   exit;
  end;
 
- // One range per worker at most. The first ranges receive the remainder, one element each.
+ // Four fixed ranges per worker let early workers take another range while others wake up.
+ // Short loops keep at most one range per worker. The first ranges share the remainder.
  Count:=(LastIndex-FirstIndex)+1;
  if Count<=0 then begin
   raise ERangeError.Create('PasMP static range exceeds native integer size');
@@ -17474,7 +17475,9 @@ begin
  if Parts<1 then begin
   Parts:=1;
  end;
- if Parts>fCountJobWorkerThreads then begin
+ if Parts>=(4*fCountJobWorkerThreads) then begin
+  Parts:=4*fCountJobWorkerThreads;
+ end else if Parts>fCountJobWorkerThreads then begin
   Parts:=fCountJobWorkerThreads;
  end;
  if Parts>length(Jobs) then begin

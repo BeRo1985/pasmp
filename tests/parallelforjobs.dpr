@@ -61,6 +61,9 @@ begin
  end;
 
  Parts:=aPool.CountJobWorkerThreads;
+ if (4*Parts)<=37 then begin
+  Parts:=4*Parts;
+ end;
  Next:=0;
  for Index:=0 to Parts-1 do begin
   Size:=37 div Parts;
