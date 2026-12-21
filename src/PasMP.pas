@@ -1,7 +1,7 @@
 (******************************************************************************
  *                                   PasMP                                    *
  ******************************************************************************
- *                        Version 2026-11-24-05-09-0000                       *
+ *                        Version 2026-12-21-06-53-0000                       *
  ******************************************************************************
  *                                zlib license                                *
  *============================================================================*
@@ -1310,7 +1310,8 @@ type TPasMPAvailableCPUCores=array of TPasMPInt32;
        class function TryAcquireRead(var LockState:TPasMPInt32):boolean; overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
        class procedure ReleaseRead(var LockState:TPasMPInt32); overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
        class procedure AcquireWrite(var LockState:TPasMPInt32); overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
-       class function TryAcquireWrite(var LockState:TPasMPInt32):boolean; overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
+       class function TryAcquireWrite(var aLockState:TPasMPInt32):boolean; overload;
+        {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
        class procedure ReleaseWrite(var LockState:TPasMPInt32); overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
        class procedure ReadToWrite(var LockState:TPasMPInt32); overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
        class procedure WriteToRead(var LockState:TPasMPInt32); overload; {$ifdef HAS_STATIC}static;{$endif}{$if defined(HAS_ATOMICS) or defined(fpc)}inline;{$ifend}
@@ -9704,11 +9705,10 @@ begin
  end;
 end;
 
+// A writer can acquire the lock immediately only when there are no readers or writers.
 function TPasMPMultipleReaderSingleWriterSpinLock.TryAcquireWrite:boolean;
-var State:TPasMPInt32;
 begin
- State:=fState and TPasMPInt32(TPasMPUInt32($fffffffe));
- result:=TPasMPInterlocked.CompareExchange(fState,1,State)=State;
+ result:=TPasMPInterlocked.CompareExchange(fState,1,0)=0;
 end;
 
 procedure TPasMPMultipleReaderSingleWriterSpinLock.ReleaseWrite;
@@ -9800,11 +9800,10 @@ begin
  end;
 end;
 
-class function TPasMPMultipleReaderSingleWriterSpinLock.TryAcquireWrite(var LockState:TPasMPInt32):boolean;
-var State:TPasMPInt32;
+// Only a zero state allows a writer to set the writer bit without displacing any readers.
+class function TPasMPMultipleReaderSingleWriterSpinLock.TryAcquireWrite(var aLockState:TPasMPInt32):boolean;
 begin
- State:=LockState and TPasMPInt32(TPasMPUInt32($fffffffe));
- result:=TPasMPInterlocked.CompareExchange(LockState,1,State)=State;
+ result:=TPasMPInterlocked.CompareExchange(aLockState,1,0)=0;
 end;
 
 class procedure TPasMPMultipleReaderSingleWriterSpinLock.ReleaseWrite(var LockState:TPasMPInt32);
