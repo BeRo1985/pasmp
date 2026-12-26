@@ -1,7 +1,7 @@
 (******************************************************************************
  *                                   PasMP                                    *
  ******************************************************************************
- *                        Version 2026-12-21-06-53-0000                       *
+ *                        Version 2026-12-26-06-40-0000                       *
  ******************************************************************************
  *                                zlib license                                *
  *============================================================================*
@@ -14548,7 +14548,6 @@ end;
 
 procedure TPasMPJobWorkerThread.ThreadInitialization;
 var ThreadIDHash:TPasMPUInt32;
-    HashJobWorkerThread:TPasMPJobWorkerThread;
 {$ifdef Windows}
     CurrentThreadHandle:THANDLE;
 {$else}
@@ -14614,11 +14613,9 @@ begin
 
  fPasMPInstance.fJobWorkerThreadHashTableCriticalSection.Acquire;
  try
-  HashJobWorkerThread:=fPasMPInstance.fJobWorkerThreadHashTable[ThreadIDHash and PasMPJobWorkerThreadHashTableMask];
-  if assigned(HashJobWorkerThread) then begin
-   HashJobWorkerThread.fNext:=self;
-  end;
-  fNext:=nil;
+  // In front of the threads already in the bucket, which stay reachable behind it. Hanging on behind the head
+  // while becoming the head without a next lost every thread before it, whose GetJobWorkerThread then gave nil
+  fNext:=fPasMPInstance.fJobWorkerThreadHashTable[ThreadIDHash and PasMPJobWorkerThreadHashTableMask];
   fPasMPInstance.fJobWorkerThreadHashTable[ThreadIDHash and PasMPJobWorkerThreadHashTableMask]:=self;
  finally
   fPasMPInstance.fJobWorkerThreadHashTableCriticalSection.Release;
